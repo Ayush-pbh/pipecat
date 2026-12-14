@@ -31,6 +31,7 @@ from pipecat.frames.frames import (
     LLMContextFrame,
     LLMContextRealtimeMessageWrittenFrame,
     LLMContextRealtimePreSeedFrame,
+    LLMFullResponseStartFrame,
     LLMMessagesAppendFrame,
     LLMMessagesTransformFrame,
     LLMMessagesUpdateFrame,
@@ -40,6 +41,8 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection
+from pipecat.services.azure.voice_live import events as voice_live_events
+from pipecat.services.azure.voice_live.llm import AzureVoiceLiveLLMService
 
 
 class _ScriptedWebSocket:
@@ -593,6 +596,124 @@ class ProviderInsertionTests:
         (event,) = self._sent()
         self.assertEqual(event.type, "conversation.item.delete")
         self.assertEqual(event.item_id, item_id)
+
+
+class AzureVoiceLiveContextEditTests(ProviderRemovalTests, SetUpItemPerMessageTests):
+    """What Voice Live does with any model. A subclass names the model."""
+
+    events = voice_live_events
+    refused_change_error_codes = (
+        "item_delete_invalid_item_id",
+        "item_create_invalid_previous_item_id",
+    )
+    model: str
+
+    def _build_service(self):
+        return AzureVoiceLiveLLMService(
+            api_key="test",
+            endpoint="https://my-resource.services.ai.azure.com",
+            settings=AzureVoiceLiveLLMService.Settings(model=self.model),
+        )
+
+    async def _api_reports_an_item(self, item):
+        await self.service._handle_evt_conversation_item_created(SimpleNamespace(item=item))
+
+    async def _api_reports_a_function_call(self, item):
+        await self._api_reports_an_item(item)
+
+    def _end_response(self):
+        self.service._response_in_flight = False
+
+    async def test_an_assistant_message_a_session_started_with_is_not_a_reply_the_model_starts(
+        self,
+    ):
+        await self._process(
+            LLMContextFrame(context=LLMContext([{"role": "assistant", "content": "It's sunny."}]))
+        )
+        (assistant_item,) = (e.item for e in self._sent() if e.type == "conversation.item.create")
+
+        await self.service._handle_evt_conversation_item_created(
+            SimpleNamespace(item=assistant_item)
+        )
+
+        self.assertEqual(self._pushed(LLMFullResponseStartFrame), [])
+
+    async def test_the_text_of_a_text_reply_names_the_item_the_api_holds_it_in(self):
+        await self.service._handle_evt_text_delta(
+            SimpleNamespace(item_id="item_reply", response_id="resp_1", delta="It's sunny.")
+        )
+
+        (llm_text,) = self._pushed(LLMTextFrame)
+        self.assertEqual(llm_text.realtime_provider_item_id, "item_reply")
+
+
+class TestAzureVoiceLiveContextEdits(
+    AzureVoiceLiveContextEditTests, unittest.IsolatedAsyncioTestCase
+):
+    """With a model that adds every new item at the end, Voice Live removes items and adds at the end."""
+
+    model = "gpt-4o-mini"
+
+    async def test_a_message_added_at_the_end_goes_in_at_the_end(self):
+        question = {"role": "user", "content": "What's the weather?"}
+        await self._set_up_conversation([question])
+        note = {"role": "developer", "content": "The user is in Lisbon."}
+
+        await self._process(LLMMessagesUpdateFrame(messages=[question, note]))
+
+        (event,) = self._sent()
+        self.assertEqual(event.type, "conversation.item.create")
+        self.assertIsNone(event.previous_item_id)
+        self.assertEqual(event.item.content[0].text, "The user is in Lisbon.")
+        self.assertEqual(self._context_only_warnings(), [])
+
+    async def test_a_rewritten_last_message_is_deleted_and_added_at_the_end(self):
+        question = {"role": "user", "content": "What's the weather?"}
+        (item_id,) = await self._set_up_conversation([question])
+
+        await self._process(
+            LLMMessagesUpdateFrame(messages=[{"role": "user", "content": "Tell me a joke."}])
+        )
+
+        deleted, created = self._sent()
+        self.assertEqual((deleted.type, deleted.item_id), ("conversation.item.delete", item_id))
+        self.assertEqual(created.type, "conversation.item.create")
+        self.assertIsNone(created.previous_item_id)
+        self.assertEqual(created.item.content[0].text, "Tell me a joke.")
+
+    async def test_a_message_added_at_the_end_can_be_removed_again(self):
+        question = {"role": "user", "content": "What's the weather?"}
+        await self._set_up_conversation([question])
+        note = {"role": "developer", "content": "The user is in Lisbon."}
+        await self._process(LLMMessagesUpdateFrame(messages=[question, note]))
+        (item_id,) = self._created_item_ids()
+        self.service.send_client_event.reset_mock()
+
+        await self._process(LLMMessagesUpdateFrame(messages=[question]))
+
+        self.assertEqual(self._deleted_item_ids(), [item_id])
+
+    async def test_an_update_that_adds_a_message_anywhere_else_changes_the_context_only(self):
+        question = {"role": "user", "content": "What's the weather?"}
+        await self._set_up_conversation([question])
+        note = {"role": "developer", "content": "The user is in Lisbon."}
+        frame = LLMMessagesUpdateFrame(messages=[note, question])
+
+        await self._process(frame)
+
+        self.assertEqual(len(frame.realtime_patch.insertions), 1)
+        self.assertEqual(self._sent(), [])
+        (warning,) = self._context_only_warnings()
+        self.assertIn("can only add messages at the end", warning)
+
+
+class TestAzureVoiceLiveRealtimeModelContextEdits(
+    AzureVoiceLiveContextEditTests, ProviderInsertionTests, unittest.IsolatedAsyncioTestCase
+):
+    """With a model that puts a new item where the request names, Voice Live also inserts in place."""
+
+    model = "gpt-realtime"
+    assistant_content_type = "text"
 
 
 if __name__ == "__main__":
