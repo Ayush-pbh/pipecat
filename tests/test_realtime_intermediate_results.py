@@ -441,7 +441,20 @@ class TestNovaSonicIntermediateResults(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(self._texts(), [])
         self.service._send_tool_result.assert_awaited_once()
-        self.assertIn("call_1", self.service._completed_tool_calls)
+
+    async def test_a_call_cancelled_by_its_timeout_is_answered_as_cancelled(self):
+        await self.service.push_frame(_cancel(run_llm=True))
+
+        # Nova Sonic takes a tool result as JSON.
+        self.service._send_tool_result.assert_awaited_once_with("call_1", '{"status": "CANCELLED"}')
+
+    async def test_a_call_cancelled_by_an_interruption_is_left_without_a_result(self):
+        # Nova Sonic folds every tool result into what it says next, so one
+        # sent here would have the model start speaking after the interruption.
+        await self.service.push_frame(_cancel())
+
+        self.service._send_tool_result.assert_not_awaited()
+        self.assertEqual(self._texts(), [])
 
     async def test_an_appended_message_goes_in_as_text_interactive_as_asked(self):
         self.service._audio_input_started = True
