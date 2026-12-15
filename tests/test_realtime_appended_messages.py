@@ -100,3 +100,15 @@ class TestGrokRealtimeAppendedMessages(
         from pipecat.services.xai.realtime.llm import GrokRealtimeLLMService
 
         return GrokRealtimeLLMService(api_key="test")
+
+
+class TestInworldRealtimeAppendedMessages(
+    OpenAIProtocolAppendedMessageTests, unittest.IsolatedAsyncioTestCase
+):
+    # With a Gemini model, Inworld fails on a conversation that holds only "system" items.
+    system_message_item_role = "user"
+
+    def _build_service(self):
+        from pipecat.services.inworld.realtime.llm import InworldRealtimeLLMService
+
+        return InworldRealtimeLLMService(api_key="test")
