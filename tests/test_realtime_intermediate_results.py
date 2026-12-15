@@ -249,8 +249,6 @@ class OpenAIProtocolIntermediateResultsTests:
 class TestOpenAIRealtimeIntermediateResults(
     OpenAIProtocolIntermediateResultsTests, unittest.IsolatedAsyncioTestCase
 ):
-    _append_role = "system"
-
     def _build_service(self):
         return OpenAIRealtimeLLMService(api_key="test")
 
