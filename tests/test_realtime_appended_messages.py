@@ -112,3 +112,19 @@ class TestInworldRealtimeAppendedMessages(
         from pipecat.services.inworld.realtime.llm import InworldRealtimeLLMService
 
         return InworldRealtimeLLMService(api_key="test")
+
+
+class TestAzureVoiceLiveAppendedMessages(
+    OpenAIProtocolAppendedMessageTests, unittest.IsolatedAsyncioTestCase
+):
+    assistant_content_type = "text"
+
+    def _build_service(self):
+        from pipecat.services.azure.voice_live.llm import AzureVoiceLiveLLMService
+
+        return AzureVoiceLiveLLMService(
+            api_key="test", endpoint="https://my-resource.services.ai.azure.com"
+        )
+
+    async def _api_reports_item(self, item):
+        await self.service._handle_evt_conversation_item_created(SimpleNamespace(item=item))
